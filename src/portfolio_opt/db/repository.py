@@ -9,11 +9,11 @@ statements yourself following the same pattern (``INSERT ... ON CONFLICT``).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import date, datetime
 
 import pandas as pd
-from sqlalchemy import Date, Engine, bindparam, text
+from sqlalchemy import Date, DateTime, Engine, bindparam, text
 
 # --------------------------------------------------------------------------- #
 # Worked example: an idempotent upsert. Works on Postgres and SQLite >= 3.24.
@@ -47,6 +47,36 @@ ON CONFLICT (as_of_date, ticker, strategy) DO UPDATE SET
 """
 
 WEIGHT_SUM_TOLERANCE = 1e-6
+
+_MODEL_RUN_COLUMNS = [
+    "run_id",
+    "as_of_date",
+    "model_name",
+    "git_sha",
+    "params_json",
+    "train_start",
+    "train_end",
+    "n_train_rows",
+    "cv_metrics_json",
+]
+
+UPSERT_PREDICTIONS_SQL = """
+INSERT INTO predictions (as_of_date, target_date, ticker, model_name, predicted_return, run_id)
+VALUES (:as_of_date, :target_date, :ticker, :model_name, :predicted_return, :run_id)
+ON CONFLICT (as_of_date, ticker, model_name) DO UPDATE SET
+    target_date      = excluded.target_date,
+    predicted_return = excluded.predicted_return,
+    run_id           = excluded.run_id
+"""
+
+PREDICTION_COLUMNS = [
+    "as_of_date",
+    "target_date",
+    "ticker",
+    "model_name",
+    "predicted_return",
+    "run_id",
+]
 
 
 def _to_date(value: object) -> date:
@@ -211,7 +241,25 @@ def save_model_run(engine: Engine, run: ModelRun) -> None:
         - ``run_id`` is a fresh ``uuid.uuid4().hex`` each run, so a plain INSERT
           (not an upsert) is correct here.
     """
-    raise NotImplementedError
+    params = asdict(run)
+    params["as_of_date"] = _to_date(run.as_of_date)
+    params["train_start"] = _to_date(run.train_start)
+    params["train_end"] = _to_date(run.train_end)
+    params["n_train_rows"] = int(run.n_train_rows)
+    columns = list(_MODEL_RUN_COLUMNS)
+    binds = [bindparam(c, type_=Date) for c in ("as_of_date", "train_start", "train_end")]
+    if run.created_at is None:
+        params.pop("created_at")  # let the column DEFAULT apply
+    else:
+        columns.append("created_at")
+        binds.append(bindparam("created_at", type_=DateTime))
+
+    sql = (
+        f"INSERT INTO model_runs ({', '.join(columns)}) "
+        f"VALUES ({', '.join(':' + c for c in columns)})"
+    )
+    with engine.begin() as conn:
+        conn.execute(text(sql).bindparams(*binds), params)
 
 
 def save_predictions(engine: Engine, predictions: pd.DataFrame) -> int:
@@ -232,7 +280,32 @@ def save_predictions(engine: Engine, predictions: pd.DataFrame) -> int:
         2. Convert to records (dates as ``date`` objects, floats as ``float``) and
            executemany inside ``engine.begin()``.
     """
-    raise NotImplementedError
+    if predictions.empty:
+        return 0
+
+    missing = set(PREDICTION_COLUMNS) - set(predictions.columns)
+    if missing:
+        raise ValueError(f"predictions is missing columns: {sorted(missing)}")
+    if predictions["predicted_return"].isna().any():
+        raise ValueError("predictions contain NaN predicted_return values")
+
+    records = [
+        {
+            "as_of_date": _to_date(row.as_of_date),
+            "target_date": _to_date(row.target_date),
+            "ticker": str(row.ticker),
+            "model_name": str(row.model_name),
+            "predicted_return": float(row.predicted_return),
+            "run_id": None if pd.isna(row.run_id) else str(row.run_id),
+        }
+        for row in predictions[PREDICTION_COLUMNS].itertuples(index=False)
+    ]
+    statement = text(UPSERT_PREDICTIONS_SQL).bindparams(
+        bindparam("as_of_date", type_=Date), bindparam("target_date", type_=Date)
+    )
+    with engine.begin() as conn:
+        conn.execute(statement, records)
+    return len(records)
 
 
 def save_weights(

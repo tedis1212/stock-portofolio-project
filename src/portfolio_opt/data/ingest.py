@@ -10,7 +10,8 @@ import pandas as pd
 import yfinance as yf
 from sqlalchemy import Engine
 
-from portfolio_opt.db.repository import PRICE_COLUMNS
+from portfolio_opt.data.validate import validate_prices
+from portfolio_opt.db.repository import PRICE_COLUMNS, get_last_price_date, upsert_prices
 
 logger = logging.getLogger(__name__)
 
@@ -123,13 +124,17 @@ def fetch_prices(tickers: list[str], start: date, end: date | None = None) -> pd
     return df
 
 
-def incremental_update(engine: Engine, tickers: list[str], default_start: date) -> int:
+def incremental_update(
+    engine: Engine, tickers: list[str], default_start: date, end: date | None = None
+) -> int:
     """Fetch only the missing days and upsert them (used by the daily pipeline).
 
     Args:
         engine: Database engine.
         tickers: Tickers to update (universe + benchmark).
         default_start: Start date used when the table is empty (first run).
+        end: Last date to fetch (``None`` = today). Also the reference date for
+            the staleness check.
 
     Returns:
         Number of rows upserted.
@@ -147,4 +152,24 @@ def incremental_update(engine: Engine, tickers: list[str], default_start: date) 
           ticker and fetching new tickers from ``default_start`` (or simply run
           ``pipelines.backfill`` again: it is idempotent).
     """
-    raise NotImplementedError
+    tickers = list(dict.fromkeys(tickers))
+    last_dates = {ticker: get_last_price_date(engine, ticker) for ticker in tickers}
+    known = {t: d for t, d in last_dates.items() if d is not None}
+    new = [t for t, d in last_dates.items() if d is None]
+
+    frames = []
+    if known:
+        # The ticker furthest behind decides the start, so a lagging one catches up too.
+        start = min(known.values()) - timedelta(days=OVERLAP_DAYS)
+        frames.append(fetch_prices(list(known), start, end))
+    if new:
+        logger.info("No history yet for %s: fetching from %s", ", ".join(new), default_start)
+        frames.append(fetch_prices(new, default_start, end))
+
+    df = pd.concat(frames, ignore_index=True) if len(frames) > 1 else frames[0]
+    df = validate_prices(df, expected_tickers=tickers, today=end)
+    n_rows = upsert_prices(engine, df)
+    logger.info(
+        "Incremental update upserted %d rows (%s -> %s)", n_rows, df["date"].min(), df["date"].max()
+    )
+    return n_rows

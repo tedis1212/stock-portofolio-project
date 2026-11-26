@@ -13,7 +13,9 @@ appends one forecast row to a 252-day historical mean, so forecasts barely matte
 
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
+from scipy.optimize import minimize
 
 
 def mean_variance_weights(
@@ -51,7 +53,54 @@ def mean_variance_weights(
         - Mis-ordered tickers between mu and cov is a silent, nasty bug. Step 1 fixes it.
         - Optional upgrade: solve it with ``cvxpy`` (it is a convex QP).
     """
-    raise NotImplementedError
+    tickers = list(mu.index)
+    n = len(tickers)
+    if n == 0:
+        raise ValueError("mu is empty")
+    if mu.index.has_duplicates:
+        raise ValueError("mu has duplicate tickers")
+    missing = sorted(set(tickers) - set(cov.index) | set(tickers) - set(cov.columns))
+    if missing:
+        raise ValueError(f"cov is missing tickers present in mu: {missing}")
+    if mu.isna().any():
+        raise ValueError(f"mu contains NaN for: {sorted(mu.index[mu.isna()])}")
+    if min_weight > max_weight:
+        raise ValueError(f"min_weight={min_weight} > max_weight={max_weight}")
+    if max_weight * n < 1 - 1e-12 or min_weight * n > 1 + 1e-12:
+        raise ValueError(
+            f"infeasible bounds: {n} assets with weights in [{min_weight}, {max_weight}] "
+            "cannot sum to 1"
+        )
+
+    mu_arr = mu.to_numpy(dtype=float)
+    cov_arr = cov.loc[tickers, tickers].to_numpy(dtype=float)
+    if np.isnan(cov_arr).any():
+        raise ValueError("cov contains NaN")
+
+    def objective(w: np.ndarray) -> float:
+        return float(-(w @ mu_arr - 0.5 * risk_aversion * w @ cov_arr @ w))
+
+    def gradient(w: np.ndarray) -> np.ndarray:
+        return -(mu_arr - risk_aversion * cov_arr @ w)
+
+    result = minimize(
+        objective,
+        x0=np.full(n, 1.0 / n),
+        jac=gradient,
+        method="SLSQP",
+        bounds=[(min_weight, max_weight)] * n,
+        constraints=[{"type": "eq", "fun": lambda w: w.sum() - 1.0}],
+        options={"ftol": 1e-12, "maxiter": 500},
+    )
+    if not result.success:
+        raise ValueError(f"mean-variance optimisation failed: {result.message}")
+
+    w = result.x
+    if (w < -1e-9).any():
+        raise ValueError(f"optimiser returned negative weights beyond tolerance: {w}")
+    w = np.clip(w, 0.0, None)
+    w = w / w.sum()
+    return pd.Series(w, index=pd.Index(tickers, name="ticker"), name="weight")
 
 
 def equal_weights(tickers: list[str]) -> pd.Series:
@@ -60,7 +109,10 @@ def equal_weights(tickers: list[str]) -> pd.Series:
     Interview point: equal weight is notoriously hard to beat after costs.
     Always show your strategy against it.
     """
-    raise NotImplementedError
+    if not tickers:
+        raise ValueError("tickers is empty")
+    n = len(tickers)
+    return pd.Series(1.0 / n, index=pd.Index(tickers, name="ticker"), name="weight")
 
 
 def portfolio_stats(weights: pd.Series, mu: pd.Series, cov: pd.DataFrame) -> dict[str, float]:
@@ -70,4 +122,9 @@ def portfolio_stats(weights: pd.Series, mu: pd.Series, cov: pd.DataFrame) -> dic
         ``{"expected_return": w@mu, "volatility": sqrt(w@cov@w), "ratio": ret / vol}``
         (in the horizon's units). Logged by the daily pipeline, shown on the dashboard.
     """
-    raise NotImplementedError
+    tickers = list(weights.index)
+    w = weights.to_numpy(dtype=float)
+    expected_return = float(w @ mu.loc[tickers].to_numpy(dtype=float))
+    volatility = float(np.sqrt(w @ cov.loc[tickers, tickers].to_numpy(dtype=float) @ w))
+    ratio = expected_return / volatility if volatility > 0 else float("nan")
+    return {"expected_return": expected_return, "volatility": volatility, "ratio": ratio}

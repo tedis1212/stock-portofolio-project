@@ -7,9 +7,10 @@ from datetime import date, timedelta
 import numpy as np
 import pandas as pd
 import pytest
+from sqlalchemy import text
 
 from portfolio_opt.data import ingest
-from portfolio_opt.db.repository import PRICE_COLUMNS
+from portfolio_opt.db.repository import PRICE_COLUMNS, get_last_price_date, upsert_prices
 
 FIELDS = ["Adj Close", "Close", "High", "Low", "Open", "Volume"]
 
@@ -137,3 +138,64 @@ def test_end_defaults_to_today(monkeypatch) -> None:
     monkeypatch.setattr(ingest, "_download", fake_download)
     ingest.fetch_prices(["AAPL"], date.today() - timedelta(days=3))
     assert calls == [date.today()]
+
+
+def _fake_fetch_from(long_prices: pd.DataFrame, calls: list):
+    """fetch_prices stand-in that serves rows of ``long_prices`` in [start, end]."""
+
+    def fake_fetch(tickers, start, end=None):
+        calls.append((sorted(tickers), start, end))
+        mask = long_prices["ticker"].isin(tickers) & (long_prices["date"] >= start)
+        if end is not None:
+            mask &= long_prices["date"] <= end
+        return long_prices[mask].reset_index(drop=True)
+
+    return fake_fetch
+
+
+def test_incremental_update_first_run_uses_default_start(
+    monkeypatch, sqlite_engine, synthetic_prices_long
+) -> None:
+    calls: list = []
+    monkeypatch.setattr(ingest, "fetch_prices", _fake_fetch_from(synthetic_prices_long, calls))
+    end = max(synthetic_prices_long["date"])
+
+    n = ingest.incremental_update(sqlite_engine, ["AAA", "BBB", "CCC"], date(2023, 1, 2), end)
+
+    assert n == len(synthetic_prices_long)
+    assert calls == [(["AAA", "BBB", "CCC"], date(2023, 1, 2), end)]
+
+
+def test_incremental_update_fetches_only_recent_days_plus_overlap(
+    monkeypatch, sqlite_engine, synthetic_prices_long
+) -> None:
+    dates = sorted(synthetic_prices_long["date"].unique())
+    cutoff = dates[-10]
+    upsert_prices(sqlite_engine, synthetic_prices_long[synthetic_prices_long["date"] <= cutoff])
+    calls: list = []
+    monkeypatch.setattr(ingest, "fetch_prices", _fake_fetch_from(synthetic_prices_long, calls))
+
+    ingest.incremental_update(sqlite_engine, ["AAA", "BBB", "CCC"], date(2023, 1, 2), dates[-1])
+
+    assert calls == [
+        (["AAA", "BBB", "CCC"], cutoff - timedelta(days=ingest.OVERLAP_DAYS), dates[-1])
+    ]
+    assert get_last_price_date(sqlite_engine) == dates[-1]
+
+
+def test_incremental_update_backfills_a_new_ticker(
+    monkeypatch, sqlite_engine, synthetic_prices_long
+) -> None:
+    existing = synthetic_prices_long[synthetic_prices_long["ticker"] != "CCC"]
+    upsert_prices(sqlite_engine, existing)
+    calls: list = []
+    monkeypatch.setattr(ingest, "fetch_prices", _fake_fetch_from(synthetic_prices_long, calls))
+    end = max(synthetic_prices_long["date"])
+
+    ingest.incremental_update(sqlite_engine, ["AAA", "BBB", "CCC"], date(2023, 1, 2), end)
+
+    assert (["CCC"], date(2023, 1, 2), end) in calls
+    assert get_last_price_date(sqlite_engine, "CCC") == end
+    with sqlite_engine.connect() as conn:
+        n = conn.execute(text("SELECT COUNT(*) FROM prices WHERE ticker = 'CCC'")).scalar_one()
+    assert n == (synthetic_prices_long["ticker"] == "CCC").sum()

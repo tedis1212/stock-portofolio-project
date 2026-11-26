@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Literal
 
 import pandas as pd
+from sklearn.covariance import LedoitWolf
 
 
 def sample_covariance(returns: pd.DataFrame, lookback_days: int = 252) -> pd.DataFrame:
@@ -21,7 +22,7 @@ def sample_covariance(returns: pd.DataFrame, lookback_days: int = 252) -> pd.Dat
         1. ``returns.tail(lookback_days).dropna(how="any")``.
         2. ``.cov()``.
     """
-    raise NotImplementedError
+    return _window(returns, lookback_days).cov()
 
 
 def ledoit_wolf_covariance(returns: pd.DataFrame, lookback_days: int = 252) -> pd.DataFrame:
@@ -36,7 +37,9 @@ def ledoit_wolf_covariance(returns: pd.DataFrame, lookback_days: int = 252) -> p
         2. ``sklearn.covariance.LedoitWolf().fit(window.to_numpy()).covariance_``.
         3. Wrap in a DataFrame with tickers as index and columns.
     """
-    raise NotImplementedError
+    window = _window(returns, lookback_days)
+    matrix = LedoitWolf().fit(window.to_numpy()).covariance_
+    return pd.DataFrame(matrix, index=window.columns, columns=window.columns)
 
 
 def estimate_covariance(
@@ -61,4 +64,22 @@ def estimate_covariance(
           variance (daily x 5, assuming independent days). Mixing daily Sigma
           with 5-day mu silently changes the effective risk aversion.
     """
-    raise NotImplementedError
+    if horizon < 1:
+        raise ValueError(f"horizon must be >= 1, got {horizon}")
+    if method == "sample":
+        daily = sample_covariance(returns, lookback_days)
+    elif method == "ledoit_wolf":
+        daily = ledoit_wolf_covariance(returns, lookback_days)
+    else:
+        raise ValueError(f"unknown covariance method {method!r}; use 'sample' or 'ledoit_wolf'")
+    return daily * horizon
+
+
+def _window(returns: pd.DataFrame, lookback_days: int) -> pd.DataFrame:
+    """Last ``lookback_days`` rows with no missing value (estimators need complete rows)."""
+    window = returns.tail(lookback_days).dropna(how="any")
+    if len(window) < 2:
+        raise ValueError(
+            f"need at least 2 complete return rows to estimate a covariance, got {len(window)}"
+        )
+    return window
