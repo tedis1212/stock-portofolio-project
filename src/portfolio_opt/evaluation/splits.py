@@ -52,4 +52,28 @@ def walk_forward_splits(
         - Split on DATES, not rows. In a panel, rows from the same date (other
           tickers) must never be split between train and test.
     """
-    raise NotImplementedError
+    if n_splits < 1 or test_size < 1 or gap < 0:
+        raise ValueError(
+            "need n_splits >= 1, test_size >= 1, gap >= 0; "
+            f"got n_splits={n_splits}, test_size={test_size}, gap={gap}"
+        )
+    n = len(dates)
+    needed = n_splits * test_size + gap
+    if needed >= n:
+        raise ValueError(
+            f"not enough dates for walk-forward CV: have {n}, need more than {needed} "
+            f"({n_splits} folds x {test_size} test dates + gap {gap}, plus >= 1 train date)"
+        )
+    # Validation above runs eagerly (at call time); the folds are produced lazily.
+    return _generate_folds(dates, n_splits, test_size, gap)
+
+
+def _generate_folds(
+    dates: pd.DatetimeIndex, n_splits: int, test_size: int, gap: int
+) -> Iterator[tuple[pd.DatetimeIndex, pd.DatetimeIndex]]:
+    n = len(dates)
+    for i in range(n_splits):
+        test_start = n - (n_splits - i) * test_size
+        test_end = test_start + test_size
+        train_end = test_start - gap
+        yield dates[:train_end], dates[test_start:test_end]

@@ -22,7 +22,7 @@ class ZeroReturnModel:
         Steps:
             1. Return ``self``.
         """
-        raise NotImplementedError
+        return self
 
     def predict(self, X: pd.DataFrame) -> pd.Series:
         """Zeros aligned with ``X``.
@@ -30,11 +30,11 @@ class ZeroReturnModel:
         Steps:
             1. ``pd.Series(0.0, index=X.index, name="predicted_return")``.
         """
-        raise NotImplementedError
+        return pd.Series(0.0, index=X.index, name="predicted_return")
 
     def get_params(self) -> dict[str, Any]:
         """No parameters: return ``{}``."""
-        raise NotImplementedError
+        return {}
 
 
 class HistoricalMeanModel:
@@ -55,7 +55,10 @@ class HistoricalMeanModel:
             3. ``self.means_ = y_recent.groupby(level="ticker").mean()``.
             4. Return ``self``.
         """
-        raise NotImplementedError
+        dates = y.index.get_level_values("date").unique().sort_values()
+        recent = y.index.get_level_values("date").isin(dates[-self.lookback_days :])
+        self.means_ = y[recent].groupby(level="ticker").mean()
+        return self
 
     def predict(self, X: pd.DataFrame) -> pd.Series:
         """Look up each row's ticker mean.
@@ -69,8 +72,12 @@ class HistoricalMeanModel:
         Raises:
             RuntimeError: If called before ``fit``.
         """
-        raise NotImplementedError
+        if self.means_ is None:
+            raise RuntimeError("HistoricalMeanModel.predict called before fit")
+        tickers = X.index.get_level_values("ticker")
+        values = self.means_.reindex(tickers).fillna(0.0).to_numpy()
+        return pd.Series(values, index=X.index, name="predicted_return")
 
     def get_params(self) -> dict[str, Any]:
         """Return ``{"lookback_days": self.lookback_days}``."""
-        raise NotImplementedError
+        return {"lookback_days": self.lookback_days}

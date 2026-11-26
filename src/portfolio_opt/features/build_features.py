@@ -39,7 +39,7 @@ def compute_returns(prices: pd.DataFrame) -> pd.DataFrame:
         - ``fill_method=None``: pandas' old default forward-filled gaps, inventing
           zero returns on missing days.
     """
-    raise NotImplementedError
+    return prices.pct_change(fill_method=None)
 
 
 def make_lag_features(returns: pd.DataFrame, lags: list[int]) -> pd.DataFrame:
@@ -62,7 +62,10 @@ def make_lag_features(returns: pd.DataFrame, lags: list[int]) -> pd.DataFrame:
         - Think carefully about the shift: ``returns.shift(-1)`` would be the
           FUTURE return (leakage). Positive shifts look backwards.
     """
-    raise NotImplementedError
+    return pd.concat(
+        [_to_panel(returns.shift(k - 1), f"ret_lag_{k}") for k in lags],
+        axis=1,
+    )
 
 
 def make_rolling_features(
@@ -89,7 +92,14 @@ def make_rolling_features(
     Pitfalls:
         - Never ``.rolling(..., center=True)``: that uses future data.
     """
-    raise NotImplementedError
+    parts: list[pd.Series] = []
+    for w in windows:
+        price_window = prices.rolling(w, min_periods=w)
+        parts.append(_to_panel(returns.rolling(w, min_periods=w).std(), f"vol_{w}"))
+        parts.append(_to_panel(prices / prices.shift(w) - 1, f"mom_{w}"))
+        zscore = (prices - price_window.mean()) / price_window.std()
+        parts.append(_to_panel(zscore, f"zscore_{w}"))
+    return pd.concat(parts, axis=1)
 
 
 def make_cross_sectional_features(panel: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
@@ -109,7 +119,8 @@ def make_cross_sectional_features(panel: pd.DataFrame, columns: list[str]) -> pd
     Why: relative strength vs other stocks is often more predictive (and more
     stable across market regimes) than raw values. Optional for the MVP.
     """
-    raise NotImplementedError
+    ranks = panel[columns].groupby(level="date").rank(pct=True)
+    return ranks.add_suffix("_rank")
 
 
 def make_target(prices: pd.DataFrame, horizon: int) -> pd.Series:
@@ -129,7 +140,7 @@ def make_target(prices: pd.DataFrame, horizon: int) -> pd.Series:
            ONLY for the target).
         2. ``.stack(future_stack=True)`` (keeps NaN rows) and rename.
     """
-    raise NotImplementedError
+    return _to_panel(prices.shift(-horizon) / prices - 1, TARGET_COL)
 
 
 def build_feature_matrix(
@@ -153,7 +164,16 @@ def build_feature_matrix(
         3. Join ``make_target(prices, horizon)``.
         4. Drop rows with NaN in feature columns; sort the index.
     """
-    raise NotImplementedError
+    returns = compute_returns(prices)
+    features = pd.concat(
+        [
+            make_lag_features(returns, feature_cfg.return_lags),
+            make_rolling_features(prices, returns, feature_cfg.rolling_windows),
+        ],
+        axis=1,
+    )
+    panel = features.join(make_target(prices, horizon))
+    return panel.dropna(subset=list(features.columns)).sort_index()
 
 
 def split_xy(
@@ -176,4 +196,17 @@ def split_xy(
         3. ``last_date = panel.index.get_level_values("date").max()``.
         4. ``X_live = panel.xs(last_date, level="date", drop_level=False)[feature_cols]``.
     """
-    raise NotImplementedError
+    feature_cols = [c for c in panel.columns if c != TARGET_COL]
+    known = panel[TARGET_COL].notna()
+    last_date = panel.index.get_level_values("date").max()
+    X_train = panel.loc[known, feature_cols]
+    y_train = panel.loc[known, TARGET_COL]
+    X_live = panel.xs(last_date, level="date", drop_level=False)[feature_cols]
+    return X_train, y_train, X_live
+
+
+def _to_panel(wide: pd.DataFrame, name: str) -> pd.Series:
+    """Stack a WIDE (date x ticker) frame into a PANEL Series, keeping NaN rows."""
+    series = wide.stack(future_stack=True).rename(name)
+    series.index = series.index.set_names(["date", "ticker"])
+    return series

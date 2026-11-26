@@ -33,4 +33,8 @@ def get_model(name: str, params: dict[str, Any] | None = None) -> ReturnForecast
         1. Look up the class; raise a helpful KeyError if missing.
         2. ``return cls(**(params or {}))``.
     """
-    raise NotImplementedError
+    try:
+        cls = MODEL_REGISTRY[name]
+    except KeyError:
+        raise KeyError(f"unknown model {name!r}; valid names: {sorted(MODEL_REGISTRY)}") from None
+    return cls(**(params or {}))

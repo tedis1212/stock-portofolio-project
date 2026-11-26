@@ -2,14 +2,62 @@
 
 from __future__ import annotations
 
-from datetime import date
+import logging
+import time
+from datetime import date, timedelta
 
 import pandas as pd
+import yfinance as yf
 from sqlalchemy import Engine
+
+from portfolio_opt.db.repository import PRICE_COLUMNS
+
+logger = logging.getLogger(__name__)
 
 # Re-download a few days we already have: Yahoo occasionally revises recent
 # bars (late corporate actions), and the upsert makes the overlap harmless.
 OVERLAP_DAYS = 5
+
+MAX_ATTEMPTS = 3
+RETRY_SLEEP_SECONDS = 5.0
+
+# yfinance column names -> our snake_case schema (db.repository.PRICE_COLUMNS).
+_RENAME = {
+    "Date": "date",
+    "Ticker": "ticker",
+    "Open": "open",
+    "High": "high",
+    "Low": "low",
+    "Close": "close",
+    "Adj Close": "adj_close",
+    "Volume": "volume",
+}
+
+
+def _download(tickers: list[str], start: date, end: date) -> pd.DataFrame:
+    """One raw ``yf.download`` call (separate function so tests can mock it)."""
+    return yf.download(
+        tickers,
+        start=start.isoformat(),
+        end=(end + timedelta(days=1)).isoformat(),  # yfinance's end is EXCLUSIVE
+        auto_adjust=False,  # keep both Close and Adj Close
+        progress=False,
+        threads=True,
+        multi_level_index=True,  # (field, ticker) columns even for a single ticker
+    )
+
+
+def _to_long(raw: pd.DataFrame) -> pd.DataFrame:
+    """Reshape yfinance's wide ``(field, ticker)`` frame to our long schema."""
+    if raw.empty:
+        return pd.DataFrame(columns=PRICE_COLUMNS)
+    long = raw.stack(level=1, future_stack=True).reset_index()
+    long.columns.name = None
+    long = long.rename(columns=_RENAME)
+    long = long.dropna(subset=["adj_close"])  # not listed yet / holiday / failed ticker
+    long["date"] = pd.to_datetime(long["date"]).dt.date
+    long["ticker"] = long["ticker"].astype(str)
+    return long[PRICE_COLUMNS].sort_values(["date", "ticker"]).reset_index(drop=True)
 
 
 def fetch_prices(tickers: list[str], start: date, end: date | None = None) -> pd.DataFrame:
@@ -41,8 +89,38 @@ def fetch_prices(tickers: list[str], start: date, end: date | None = None) -> pd
           ``Adj Close`` (newer yfinance defaults to True and drops Adj Close).
         - Yahoo sometimes rate-limits; wrap in a small retry loop (3 tries,
           sleep 5s) and raise if it still returns an empty frame.
+        - yfinance does not raise when ONE ticker fails: it logs an error and
+          returns all-NaN columns for it. So we also retry while some tickers are
+          missing; if they are still missing after the last try, we return what we
+          have and let ``validate.validate_prices`` fail with the ticker's name.
     """
-    raise NotImplementedError
+    end = end or date.today()
+    if start > end:
+        raise ValueError(f"start {start} is after end {end}")
+
+    df = pd.DataFrame(columns=PRICE_COLUMNS)
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        df = _to_long(_download(tickers, start, end))
+        missing = sorted(set(tickers) - set(df["ticker"]))
+        if not missing:
+            break
+        logger.warning("Attempt %d/%d: no data for %s", attempt, MAX_ATTEMPTS, ", ".join(missing))
+        if attempt < MAX_ATTEMPTS:
+            time.sleep(RETRY_SLEEP_SECONDS)
+
+    if df.empty:
+        raise RuntimeError(
+            f"yfinance returned no prices for {tickers} between {start} and {end} "
+            f"after {MAX_ATTEMPTS} attempts (rate-limited, or no trading days in range)"
+        )
+    logger.info(
+        "Fetched %d rows for %d tickers (%s -> %s)",
+        len(df),
+        df["ticker"].nunique(),
+        df["date"].min(),
+        df["date"].max(),
+    )
+    return df
 
 
 def incremental_update(engine: Engine, tickers: list[str], default_start: date) -> int:

@@ -7,7 +7,17 @@ from collections.abc import Callable
 import pandas as pd
 
 from portfolio_opt.config import ProjectConfig
+from portfolio_opt.evaluation.metrics import (
+    directional_accuracy,
+    information_coefficient,
+    mae,
+    rmse,
+)
+from portfolio_opt.evaluation.splits import walk_forward_splits
 from portfolio_opt.models.base import ReturnForecaster
+from portfolio_opt.models.registry import get_model
+
+METRIC_COLS = ["rmse", "mae", "directional_accuracy", "ic"]
 
 
 def evaluate_forecaster(
@@ -37,8 +47,38 @@ def evaluate_forecaster(
            b. ``model = model_factory().fit(X_tr, y_tr)``; ``pred = model.predict(X_te)``.
            c. Compute the four metrics from ``evaluation.metrics``.
         3. Return ``pd.DataFrame(rows)``.
+
+    Raises:
+        ValueError: If ``X`` and ``y`` are not aligned row for row, or (from
+            ``walk_forward_splits``) there are not enough dates for the folds.
     """
-    raise NotImplementedError
+    if not X.index.equals(y.index):
+        raise ValueError("X and y must share the same (date, ticker) index")
+
+    row_dates = X.index.get_level_values("date")
+    dates = row_dates.unique().sort_values()
+    rows = []
+    for fold, (train_dates, test_dates) in enumerate(
+        walk_forward_splits(dates, n_splits, test_size, gap), start=1
+    ):
+        train = row_dates.isin(train_dates)
+        test = row_dates.isin(test_dates)
+        X_tr, y_tr, X_te, y_te = X[train], y[train], X[test], y[test]
+
+        pred = model_factory().fit(X_tr, y_tr).predict(X_te)
+        rows.append(
+            {
+                "fold": fold,
+                "train_end": train_dates.max(),
+                "test_start": test_dates.min(),
+                "test_end": test_dates.max(),
+                "rmse": rmse(y_te, pred),
+                "mae": mae(y_te, pred),
+                "directional_accuracy": directional_accuracy(y_te, pred),
+                "ic": information_coefficient(y_te, pred),
+            }
+        )
+    return pd.DataFrame(rows)
 
 
 def compare_models(config: ProjectConfig, X: pd.DataFrame, y: pd.Series) -> pd.DataFrame:
@@ -55,8 +95,30 @@ def compare_models(config: ProjectConfig, X: pd.DataFrame, y: pd.Series) -> pd.D
         2. ``evaluate_forecaster(factory, X, y, config.evaluation.n_splits,
            config.evaluation.test_size_days, config.target.horizon_days)``.
         3. ``.mean(numeric_only=True)`` per model; concat; sort.
+
+    Notes:
+        The index is the model name. ``ic`` is NaN for a constant forecast
+        (``zero_return`` cannot rank stocks); NaN sorts last.
     """
-    raise NotImplementedError
+    summaries = {}
+    for name in config.models.candidates:
+
+        def factory(name: str = name) -> ReturnForecaster:
+            return get_model(name, config.models.params.get(name, {}))
+
+        folds = evaluate_forecaster(
+            factory,
+            X,
+            y,
+            n_splits=config.evaluation.n_splits,
+            test_size=config.evaluation.test_size_days,
+            gap=config.target.horizon_days,
+        )
+        summaries[name] = folds[METRIC_COLS].mean()
+
+    table = pd.DataFrame(summaries).T
+    table.index.name = "model"
+    return table.sort_values("ic", ascending=False)
 
 
 def backtest_strategy(

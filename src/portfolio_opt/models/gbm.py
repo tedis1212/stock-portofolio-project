@@ -34,7 +34,11 @@ class LightGBMForecaster:
             - Optional: winsorise ``y`` at the 1st/99th percentile to reduce the
               influence of crash days. Mention it in the README if you do.
         """
-        raise NotImplementedError
+        from lightgbm import LGBMRegressor
+
+        self.feature_names_ = list(X.columns)
+        self.model_ = LGBMRegressor(**self.params).fit(X, y)
+        return self
 
     def predict(self, X: pd.DataFrame) -> pd.Series:
         """Predict forward returns.
@@ -45,11 +49,14 @@ class LightGBMForecaster:
             3. Return ``pd.Series(self.model_.predict(X), index=X.index,
                name="predicted_return")``.
         """
-        raise NotImplementedError
+        if self.model_ is None or self.feature_names_ is None:
+            raise RuntimeError("LightGBMForecaster.predict called before fit")
+        X = X[self.feature_names_]
+        return pd.Series(self.model_.predict(X), index=X.index, name="predicted_return")
 
     def get_params(self) -> dict[str, Any]:
         """Return ``dict(self.params)``."""
-        raise NotImplementedError
+        return dict(self.params)
 
     def feature_importances(self) -> pd.Series:
         """Gain-based feature importances, sorted descending (for notebook 02 / README).
@@ -58,4 +65,7 @@ class LightGBMForecaster:
             1. ``self.model_.booster_.feature_importance(importance_type="gain")``.
             2. Wrap in a Series indexed by ``self.feature_names_``; sort descending.
         """
-        raise NotImplementedError
+        if self.model_ is None:
+            raise RuntimeError("LightGBMForecaster.feature_importances called before fit")
+        gains = self.model_.booster_.feature_importance(importance_type="gain")
+        return pd.Series(gains, index=self.feature_names_, name="gain").sort_values(ascending=False)
