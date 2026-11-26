@@ -1,0 +1,38 @@
+# Daily production run: fetch prices -> train -> predict -> optimise -> write to Neon.
+# The Streamlit dashboard reads the new rows automatically (no redeploy needed).
+name: Daily pipeline
+
+on:
+  schedule:
+    # 22:30 UTC Mon-Fri = after the US market close (20:00/21:00 UTC).
+    # GitHub may start scheduled runs some minutes late; that's fine.
+    - cron: "30 22 * * 1-5"
+  workflow_dispatch: # "Run workflow" button in the Actions tab, for manual runs
+
+# Never run two pipelines at once (e.g. manual + scheduled).
+concurrency:
+  group: daily-pipeline
+  cancel-in-progress: false
+
+jobs:
+  run-pipeline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      # Only runtime dependencies: no dev tools, no streamlit.
+      - name: Install dependencies
+        run: uv sync --frozen --no-default-groups
+
+      - name: Run daily pipeline
+        env:
+          # Settings -> Secrets and variables -> Actions -> New repository secret
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: uv run --no-sync python -m portfolio_opt.pipelines.daily

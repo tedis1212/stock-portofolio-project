@@ -1,0 +1,47 @@
+# Non-secret project configuration. Committed to git, so every change is versioned.
+# Secrets (database URLs) live in .env / GitHub secrets / Streamlit secrets, never here.
+# Parsed and validated by src/portfolio_opt/config.py (ProjectConfig).
+
+universe:
+  # Diversified across sectors so the optimiser has something to diversify.
+  tickers: [AAPL, MSFT, NVDA, AMZN, GOOGL, META, JPM, XOM, JNJ, PG]
+  benchmark: SPY # ingested for comparison charts, never traded
+
+data:
+  start_date: "2018-01-01"
+  price_column: adj_close # split/dividend adjusted close
+
+features:
+  return_lags: [1, 2, 3, 5, 10, 21] # trading days
+  rolling_windows: [5, 21, 63] # ~1 week, 1 month, 1 quarter
+
+target:
+  horizon_days: 5 # predict the forward 5-trading-day return
+
+models:
+  active: lightgbm # the model whose predictions drive the optimiser
+  candidates: [zero_return, historical_mean, lightgbm] # all are trained + logged daily
+  params:
+    historical_mean:
+      lookback_days: 252
+    lightgbm:
+      n_estimators: 300
+      learning_rate: 0.03
+      num_leaves: 15
+      min_child_samples: 50
+      subsample: 0.8
+      subsample_freq: 1
+      colsample_bytree: 0.8
+      random_state: 42
+      verbose: -1
+
+evaluation:
+  n_splits: 5
+  test_size_days: 63
+
+optimisation:
+  risk_aversion: 5.0
+  min_weight: 0.0 # long-only
+  max_weight: 0.30 # no single stock above 30%
+  covariance: ledoit_wolf # or "sample"
+  covariance_lookback_days: 252

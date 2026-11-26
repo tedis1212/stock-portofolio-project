@@ -1,0 +1,48 @@
+# a few decisions i made on my own for the architecture of this project
+docs/
+
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# ---- Virtual environments (uv creates .venv) ----
+.venv/
+venv/
+
+# ---- Data & model artefacts (live in the database, not in git) ----
+# Leading "/" = only at the project root. Without it these would also ignore the
+# source packages src/portfolio_opt/data/ and src/portfolio_opt/models/.
+/data/
+/models/
+/mlruns/
+*.parquet
+*.pkl
+*.joblib
+
+# ---- Tooling caches ----
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+coverage.xml
+htmlcov/
+.ipynb_checkpoints/
+
+# ---- Editors / OS ----
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
+# ---- Logs ----
+*.log
+logs/

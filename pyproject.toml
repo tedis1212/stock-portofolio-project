@@ -1,0 +1,81 @@
+[project]
+name = "portfolio-opt"
+version = "0.1.0"
+description = "Daily ML return forecasts feeding a mean-variance portfolio optimiser, stored in Postgres and served with Streamlit."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "numpy>=1.26",
+    "pandas>=2.2",
+    "scipy>=1.13",
+    "scikit-learn>=1.5",
+    "lightgbm>=4.3",
+    "yfinance>=0.2.54",
+    "sqlalchemy>=2.0",
+    "psycopg[binary]>=3.2",
+    "pydantic>=2.7",
+    "pydantic-settings>=2.3",
+    "pyyaml>=6.0",
+]
+
+# Dependency groups are NOT installed into the production pipeline (daily.yml uses
+# `uv sync --no-default-groups`). Locally, `uv sync` installs them all (see default-groups).
+[dependency-groups]
+dev = [
+    "pytest>=8.2",
+    "pytest-cov>=5.0",
+    "ruff>=0.6",
+    "mypy>=1.10",
+    "pre-commit>=3.7",
+    "types-pyyaml>=6.0",
+    "ipykernel>=6.29",
+    "matplotlib>=3.8",
+]
+app = [
+    "streamlit>=1.38",
+    "plotly>=5.22",
+]
+# v2: add with `uv add --group v2 statsmodels prophet mlflow optuna`
+
+[tool.uv]
+default-groups = ["dev", "app"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/portfolio_opt"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["notebooks"]
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle errors
+    "W",   # pycodestyle warnings
+    "F",   # pyflakes
+    "I",   # isort
+    "N",   # pep8-naming
+    "UP",  # pyupgrade
+    "B",   # flake8-bugbear
+    "SIM", # flake8-simplify
+]
+ignore = [
+    "N803", # allow argument names like X (ML convention)
+    "N806", # allow variable names like X_train
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["portfolio_opt"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true
+warn_unused_configs = true

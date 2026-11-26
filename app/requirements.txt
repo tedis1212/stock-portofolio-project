@@ -1,0 +1,8 @@
+# Dependencies for the Streamlit Community Cloud deployment ONLY.
+# The dashboard just reads the database: no lightgbm/yfinance/scipy needed,
+# so it installs fast and model changes can never break the deployed app.
+streamlit>=1.38
+pandas>=2.2
+plotly>=5.22
+sqlalchemy>=2.0
+psycopg[binary]>=3.2
